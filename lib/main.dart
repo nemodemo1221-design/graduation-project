@@ -1,12 +1,22 @@
-
 import 'dart:async';
-import 'dart:typed_data';
-import 'dart:math' as math;
-
-import 'package:record/record.dart';
 
 import 'package:flutter/material.dart';
+
 import 'helmet_service.dart';
+import 'services/ai_prediction_service.dart';
+import 'services/ai_prediction_service_5.dart';
+import 'theme/app_theme.dart';
+import 'widgets/charts.dart';
+import 'widgets/helmet_card.dart';
+import 'widgets/telemetry_cards.dart';
+import 'widgets/voice_panel.dart';
+
+export 'widgets/ai_classification_5_card.dart';
+export 'widgets/ai_classification_card.dart';
+export 'widgets/charts.dart';
+export 'widgets/helmet_card.dart';
+export 'widgets/telemetry_cards.dart';
+export 'widgets/voice_panel.dart';
 
 void main() {
   runApp(const SmartHelmetApp());
@@ -20,21 +30,21 @@ class SmartHelmetApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Smart Helmet',
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF4F6FA),
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF163D70),
-        ),
-        fontFamily: 'Roboto',
-      ),
+      theme: buildSmartHelmetTheme(),
       home: const DashboardScreen(),
     );
   }
 }
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  final AiPredictionService? aiService;
+  final AiPredictionService5? ai5Service;
+
+  const DashboardScreen({
+    super.key,
+    this.aiService,
+    this.ai5Service,
+  });
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -42,6 +52,12 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   HelmetService? helmetService;
+  late final AiPredictionService _aiService;
+  late final bool _ownsAiService;
+  AiPredictionState _aiState = const AiPredictionState.initializing();
+  late final AiPredictionService5 _ai5Service;
+  late final bool _ownsAi5Service;
+  AiPrediction5State _ai5State = const AiPrediction5State.initializing();
 
   Map<String, dynamic>? helmetData;
   final List<Map<String, double>> sensorHistory = [];
@@ -57,9 +73,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String? discoveredHelmetId;
   String? discoveredIpAddress;
 
+  int _currentTabIndex = 0;
+
   @override
   void initState() {
     super.initState();
+
+    _ownsAiService = widget.aiService == null;
+    _aiService = widget.aiService ?? AiPredictionService();
+    _initializeAiService();
+
+    _ownsAi5Service = widget.ai5Service == null;
+    _ai5Service = widget.ai5Service ?? AiPredictionService5();
+    _initializeAi5Service();
 
     discoverHelmet();
 
@@ -67,8 +93,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // The ESP32 still samples ECG at 250 Hz; this only controls
     // how often Flutter receives and redraws the latest buffer.
     refreshTimer = Timer.periodic(
-      const Duration(milliseconds: 200),
-          (Timer timer) {
+      const Duration(milliseconds: 500),
+      (Timer timer) {
         getHelmetData();
       },
     );
@@ -76,10 +102,106 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // Search again periodically in case the ESP32 receives a new IP.
     discoveryTimer = Timer.periodic(
       const Duration(seconds: 10),
-          (Timer timer) {
+      (Timer timer) {
         discoverHelmet();
       },
     );
+  }
+
+  Future<void> _initializeAiService() async {
+    try {
+      await _aiService.initialize();
+      if (!mounted) return;
+
+      final Map<String, dynamic>? latestData = helmetData;
+      if (latestData != null && isOnline) {
+        await _evaluateAiForData(latestData);
+      } else {
+        setState(() {
+          _aiState = const AiPredictionState.waiting();
+        });
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _aiState = AiPredictionState.error('Failed to load AI model: $error');
+      });
+    }
+  }
+
+  Future<void> _evaluateAiForData(Map<String, dynamic> data) async {
+    if (data['status'] != 'online') {
+      _aiService.clearLastPrediction();
+      if (mounted && _aiState.status != AiPredictionStatus.error) {
+        setState(() {
+          _aiState = const AiPredictionState.waiting();
+        });
+      }
+      return;
+    }
+
+    final AiPredictionState? nextState =
+        await _aiService.evaluateSensorData(data);
+    if (!mounted || nextState == null) return;
+
+    // Ensure telemetry has not gone offline while inference was awaited.
+    if (helmetData == null || !isOnline) {
+      _aiService.clearLastPrediction();
+      return;
+    }
+
+    setState(() {
+      _aiState = nextState;
+    });
+  }
+
+  Future<void> _initializeAi5Service() async {
+    try {
+      await _ai5Service.initialize();
+      if (!mounted) return;
+
+      final Map<String, dynamic>? latestData = helmetData;
+      if (latestData != null && isOnline) {
+        await _evaluateAi5ForData(latestData);
+      } else {
+        setState(() {
+          _ai5State = const AiPrediction5State.waiting();
+        });
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _ai5State = AiPrediction5State.error(
+          'Failed to load 5-feature AI model: $error',
+        );
+      });
+    }
+  }
+
+  Future<void> _evaluateAi5ForData(Map<String, dynamic> data) async {
+    if (data['status'] != 'online') {
+      _ai5Service.clearLastPrediction();
+      if (mounted && _ai5State.status != AiPrediction5Status.error) {
+        setState(() {
+          _ai5State = const AiPrediction5State.waiting();
+        });
+      }
+      return;
+    }
+
+    final AiPrediction5State? nextState =
+        await _ai5Service.evaluateSensorData(data);
+    if (!mounted || nextState == null) return;
+
+    // Ensure telemetry has not gone offline while inference was awaited.
+    if (helmetData == null || !isOnline) {
+      _ai5Service.clearLastPrediction();
+      return;
+    }
+
+    setState(() {
+      _ai5State = nextState;
+    });
   }
 
   Future<void> discoverHelmet() async {
@@ -89,7 +211,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     try {
       final List<DiscoveredHelmet> helmets =
-      await HelmetService.discoverHelmets();
+          await HelmetService.discoverHelmets();
 
       if (!mounted) return;
 
@@ -112,11 +234,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
               discoveredHelmetId != helmet.deviceId;
 
       if (addressChanged) {
+        _aiService.clearLastPrediction();
+        _ai5Service.clearLastPrediction();
         setState(() {
           discoveredIpAddress = helmet.ipAddress;
           discoveredHelmetId = helmet.deviceId;
           helmetService = HelmetService(ipAddress: helmet.ipAddress);
           helmetData = null;
+          if (_aiState.status != AiPredictionStatus.error &&
+              _aiState.status != AiPredictionStatus.initializing) {
+            _aiState = const AiPredictionState.waiting();
+          }
+          if (_ai5State.status != AiPrediction5Status.error &&
+              _ai5State.status != AiPrediction5Status.initializing) {
+            _ai5State = const AiPrediction5State.waiting();
+          }
           isLoading = true;
           errorMessage = null;
         });
@@ -141,8 +273,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     isFetching = true;
 
     try {
-      final Map<String, dynamic> data =
-      await helmetService!.getHelmetData();
+      final Map<String, dynamic> data = await helmetService!.getHelmetData();
 
       if (!mounted) return;
 
@@ -152,7 +283,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         // ECG itself is refreshed more frequently above.
         final DateTime now = DateTime.now();
         if (lastHistorySampleAt == null ||
-            now.difference(lastHistorySampleAt!) >= const Duration(seconds: 3)) {
+            now.difference(lastHistorySampleAt!) >=
+                const Duration(seconds: 3)) {
           sensorHistory.add({
             'temperature': (data['temperature'] as num?)?.toDouble() ?? 0,
             'humidity': (data['humidity'] as num?)?.toDouble() ?? 0,
@@ -165,11 +297,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
         errorMessage = null;
         isLoading = false;
       });
+
+      unawaited(_evaluateAiForData(data));
+      unawaited(_evaluateAi5ForData(data));
     } catch (error) {
       if (!mounted) return;
 
+      _aiService.clearLastPrediction();
+      _ai5Service.clearLastPrediction();
       setState(() {
         helmetData = null;
+        if (_aiState.status != AiPredictionStatus.error &&
+            _aiState.status != AiPredictionStatus.initializing) {
+          _aiState = const AiPredictionState.waiting();
+        }
+        if (_ai5State.status != AiPrediction5Status.error &&
+            _ai5State.status != AiPrediction5Status.initializing) {
+          _ai5State = const AiPrediction5State.waiting();
+        }
         errorMessage = error.toString();
         isLoading = false;
       });
@@ -182,995 +327,851 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void dispose() {
     refreshTimer?.cancel();
     discoveryTimer?.cancel();
+    if (_ownsAiService) {
+      _aiService.dispose();
+    }
+    if (_ownsAi5Service) {
+      _ai5Service.dispose();
+    }
     super.dispose();
   }
 
   bool get isOnline {
-    return helmetData != null &&
-        helmetData!['status'] == 'online';
+    return helmetData != null && helmetData!['status'] == 'online';
   }
 
   bool get hasAlarm {
     return helmetData?['alarm'] == true;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final String helmetId =
-        helmetData?['device_id']?.toString() ?? '';
-
-    final int connectedCount = isOnline ? 1 : 0;
-
-    final int offlineCount = isLoading
-        ? 0
-        : (isOnline ? 0 : 1);
-
-    final int activeAlerts =
-    isOnline && hasAlarm ? 1 : 0;
-
-    final int workersSafe =
-    isOnline && !hasAlarm ? 1 : 0;
-
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF163D70),
-        foregroundColor: Colors.white,
-        title: const Text(
-          'Smart Helmet',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ),
-
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Dashboard',
-              style: TextStyle(
-                fontSize: 25,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-
-            const SizedBox(height: 5),
-
-            Text(
-              'Monitor your workers safety',
-              style: TextStyle(
-                color: Colors.grey.shade600,
-                fontSize: 14,
-              ),
-            ),
-
-            const SizedBox(height: 20),
-
-            Row(
-              children: [
-                Expanded(
-                  child: StatCard(
-                    title: 'Connected Helmets',
-                    value: isLoading
-                        ? '--'
-                        : connectedCount.toString().padLeft(2, '0'),
-                    icon: Icons.sensors,
-                    color: const Color(0xFF2476D2),
-                  ),
-                ),
-
-                const SizedBox(width: 12),
-
-                Expanded(
-                  child: StatCard(
-                    title: 'Active Alerts',
-                    value: isLoading
-                        ? '--'
-                        : activeAlerts.toString().padLeft(2, '0'),
-                    icon: Icons.warning_amber_rounded,
-                    color: const Color(0xFFE64B4B),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 12),
-
-            Row(
-              children: [
-                Expanded(
-                  child: StatCard(
-                    title: 'Workers Safe',
-                    value: isLoading
-                        ? '--'
-                        : workersSafe.toString().padLeft(2, '0'),
-                    icon: Icons.health_and_safety,
-                    color: const Color(0xFF20A477),
-                  ),
-                ),
-
-                const SizedBox(width: 12),
-
-                Expanded(
-                  child: StatCard(
-                    title: 'Offline Helmets',
-                    value: isLoading
-                        ? '--'
-                        : offlineCount.toString().padLeft(2, '0'),
-                    icon: Icons.wifi_off,
-                    color: const Color(0xFF777F8C),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 28),
-
-            const Text(
-              'Helmets Overview',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-
-            const SizedBox(height: 14),
-
-            if (isLoading)
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(30),
-                  child: CircularProgressIndicator(),
-                ),
-              )
-            else if (isOnline)
-              HelmetCard(
-                helmetId: helmetId,
-                data: helmetData!,
-                isOnline: true,
-                service: helmetService!,
-                sensorHistory: sensorHistory,
-              )
-            else
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(25),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    Icon(
-                      Icons.sensors_off,
-                      size: 45,
-                      color: Colors.grey.shade500,
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    const Text(
-                      'No Helmets Connected',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-
-                    const SizedBox(height: 6),
-
-                    Text(
-                      'Waiting for helmet connection...',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.grey.shade600,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-            const SizedBox(height: 25),
-
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isOnline ? Icons.wifi : Icons.wifi_off,
-                    color: isOnline
-                        ? const Color(0xFF20A477)
-                        : Colors.grey,
-                    size: 28,
-                  ),
-
-                  const SizedBox(width: 12),
-
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'System Status',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                          ),
-                        ),
-
-                        const SizedBox(height: 4),
-
-                        Text(
-                          isOnline
-                              ? 'Helmet connected successfully'
-                              : 'Waiting for helmet connection',
-                          style: TextStyle(
-                            color: Colors.grey.shade600,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  Text(
-                    isLoading
-                        ? 'LOADING'
-                        : (isOnline ? 'ONLINE' : 'OFFLINE'),
-                    style: TextStyle(
-                      color: isOnline
-                          ? const Color(0xFF20A477)
-                          : Colors.grey,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            if (errorMessage != null && !isLoading)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  'Connection error: $errorMessage',
-                  style: const TextStyle(
-                    color: Colors.red,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-
-            const SizedBox(height: 20),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class HelmetCard extends StatelessWidget {
-  final String helmetId;
-  final Map<String, dynamic> data;
-  final bool isOnline;
-  final HelmetService service;
-  final List<Map<String, double>> sensorHistory;
-
-  const HelmetCard({
-    super.key,
-    required this.helmetId,
-    required this.data,
-    required this.isOnline,
-    required this.service,
-    required this.sensorHistory,
-  });
-
-  String formatValue(String key, {int decimals = 2}) {
-    final dynamic value = data[key];
-
+  String _formatDataValue(String key, {int decimals = 2}) {
+    final dynamic value = helmetData?[key];
     if (value is num) {
       return value.toStringAsFixed(decimals);
     }
-
     return '--';
+  }
+
+  double _numDataValue(String key) {
+    final dynamic value = helmetData?[key];
+    return value is num ? value.toDouble() : 0.0;
+  }
+
+  void _showDiagnosticsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        side: BorderSide(color: AppColors.borderSubtle),
+      ),
+      builder: (BuildContext context) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'System Diagnostics',
+                  style: AppTextStyles.sectionTitle,
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Live ESP32 discovery & telemetry link status',
+                  style: AppTextStyles.subtitle,
+                ),
+                const SizedBox(height: 16),
+                SystemStatusBanner(
+                  isLoading: isLoading,
+                  isOnline: isOnline,
+                  ipAddress: discoveredIpAddress,
+                ),
+                const SizedBox(height: 12),
+                _buildDiagnosticsDetails(),
+                if (errorMessage != null && !isLoading) ...<Widget>[
+                  const SizedBox(height: 12),
+                  _buildErrorCard(errorMessage!),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final bool alarm = data['alarm'] == true;
-    final bool mpuReady = data['mpu_ready'] == true;
+    final String helmetId =
+        helmetData?['device_id']?.toString() ?? (discoveredHelmetId ?? '');
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-      ),
+    final int connectedCount = isOnline ? 1 : 0;
+    final int offlineCount = isLoading ? 0 : (isOnline ? 0 : 1);
+    final int activeAlerts = isOnline && hasAlarm ? 1 : 0;
+    final int workersSafe = isOnline && !hasAlarm ? 1 : 0;
 
-      child: Theme(
-        data: Theme.of(context).copyWith(
-          dividerColor: Colors.transparent,
-        ),
-
-        child: ExpansionTile(
-          tilePadding: const EdgeInsets.symmetric(
-            horizontal: 18,
-            vertical: 8,
-          ),
-
-          childrenPadding: const EdgeInsets.fromLTRB(
-            18,
-            0,
-            18,
-            18,
-          ),
-
-          leading: const Icon(
-            Icons.health_and_safety,
-            size: 38,
-            color: Color(0xFF2476D2),
-          ),
-
-          title: Text(
-            helmetId,
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 16,
-            ),
-          ),
-
-          subtitle: Row(
-            children: [
-              const Text(
-                'Smart Helmet Device',
-                style: TextStyle(
-                  color: Colors.grey,
-                  fontSize: 12,
-                ),
-              ),
-
-              const Spacer(),
-
-              Text(
-                isOnline ? 'ONLINE' : 'OFFLINE',
-                style: TextStyle(
-                  color: isOnline
-                      ? const Color(0xFF20A477)
-                      : Colors.red,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 11,
-                ),
-              ),
-            ],
-          ),
-
-          children: [
-            VoiceMessagePanel(service: service, isOnline: isOnline),
-
-            const Divider(),
-
-            const SizedBox(height: 12),
-
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Sensor Readings',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 14),
-
-            Row(
-              children: [
-                Expanded(
-                  child: SensorTile(
-                    title: 'Temperature',
-                    value: '${formatValue('temperature')} °C',
-                    icon: Icons.thermostat,
-                    color: const Color(0xFFE67E22),
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: <Widget>[
+            _buildTopHeader(helmetId),
+            Expanded(
+              child: IndexedStack(
+                index: _currentTabIndex,
+                children: <Widget>[
+                  _buildOverviewTab(
+                    helmetId: helmetId,
+                    connectedCount: connectedCount,
+                    activeAlerts: activeAlerts,
+                    workersSafe: workersSafe,
+                    offlineCount: offlineCount,
                   ),
-                ),
-
-                const SizedBox(width: 10),
-
-                Expanded(
-                  child: SensorTile(
-                    title: 'Humidity',
-                    value: '${formatValue('humidity')} %',
-                    icon: Icons.water_drop,
-                    color: const Color(0xFF2476D2),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 10),
-
-            Row(
-              children: [
-                Expanded(
-                  child: SensorTile(
-                    title: 'Gas Raw',
-                    value: formatValue('gas_raw', decimals: 0),
-                    icon: Icons.air,
-                    color: const Color(0xFF20A477),
-                  ),
-                ),
-
-                const SizedBox(width: 10),
-
-                Expanded(
-                  child: SensorTile(
-                    title: 'Vibration',
-                    value: formatValue('vibration'),
-                    icon: Icons.vibration,
-                    color: const Color(0xFF8E44AD),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 10),
-
-            Row(
-              children: [
-                Expanded(
-                  child: SensorTile(
-                    title: 'Gyro Magnitude',
-                    value: formatValue('gyro_magnitude'),
-                    icon: Icons.screen_rotation,
-                    color: const Color(0xFF607D8B),
-                  ),
-                ),
-
-                const SizedBox(width: 10),
-
-                Expanded(
-                  child: SensorTile(
-                    title: 'MPU6050',
-                    value: mpuReady ? 'READY' : 'ERROR',
-                    icon: Icons.memory,
-                    color: mpuReady
-                        ? const Color(0xFF20A477)
-                        : Colors.red,
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 18),
-
-            HeartMonitorPanel(data: data),
-
-            const SizedBox(height: 14),
-
-            SensorHistoryChart(history: sensorHistory),
-
-            const SizedBox(height: 18),
-
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: alarm
-                    ? const Color(0xFFFFEEEE)
-                    : const Color(0xFFEAF8F1),
-                borderRadius: BorderRadius.circular(12),
-              ),
-
-              child: Row(
-                children: [
-                  Icon(
-                    alarm
-                        ? Icons.warning_amber_rounded
-                        : Icons.check_circle_outline,
-                    color: alarm
-                        ? Colors.red
-                        : const Color(0xFF20A477),
-                    size: 25,
-                  ),
-
-                  const SizedBox(width: 10),
-
-                  Expanded(
-                    child: Text(
-                      alarm
-                          ? 'ALARM ACTIVE'
-                          : 'NO ACTIVE ALARM',
-                      style: TextStyle(
-                        color: alarm
-                            ? Colors.red
-                            : const Color(0xFF20A477),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
+                  _buildVitalsTab(),
+                  _buildTrendsTab(),
+                  _buildCommsTab(),
                 ],
               ),
             ),
           ],
         ),
       ),
+      bottomNavigationBar: _buildBottomNavBar(),
     );
   }
-}
 
-class VoiceMessagePanel extends StatefulWidget {
-  final HelmetService service;
-  final bool isOnline;
+  Widget _buildTopHeader(String helmetId) {
+    final List<String> subtitles = <String>[
+      'Monitor your workers safety',
+      'Live cardiac & impact telemetry',
+      'Environmental gauges & trends',
+      'Voice intercom & link status',
+    ];
 
-  const VoiceMessagePanel({
-    super.key,
-    required this.service,
-    required this.isOnline,
-  });
+    final Color bellDotColor = hasAlarm && isOnline
+        ? AppColors.crimson
+        : (isOnline
+            ? AppColors.mint
+            : (errorMessage != null ? AppColors.amber : AppColors.slate));
 
-  @override
-  State<VoiceMessagePanel> createState() => _VoiceMessagePanelState();
-}
-
-class _VoiceMessagePanelState extends State<VoiceMessagePanel> {
-  final AudioRecorder _recorder = AudioRecorder();
-  StreamSubscription<Uint8List>? _audioSubscription;
-  final List<int> _audioBytes = [];
-  Timer? _recordingTimer;
-  int _seconds = 0;
-  bool _isRecording = false;
-  bool _isSending = false;
-  bool _hasRecording = false;
-
-  Future<void> _startRecording() async {
-    if (!widget.isOnline || _isRecording || _isSending) return;
-
-    try {
-      final bool allowed = await _recorder.hasPermission();
-      if (!allowed) {
-        _showMessage('Please allow microphone permission.');
-        return;
-      }
-
-      _audioBytes.clear();
-      _seconds = 0;
-
-      final stream = await _recorder.startStream(
-        const RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: 16000,
-          numChannels: 1,
-          autoGain: false,
-          echoCancel: true,
-          noiseSuppress: true,
-        ),
-      );
-
-      _audioSubscription = stream.listen(
-            (chunk) => _audioBytes.addAll(chunk),
-        onError: (Object error) {
-          _showMessage('Recording error: $error');
-        },
-      );
-
-      if (!mounted) return;
-      setState(() {
-        _isRecording = true;
-        _hasRecording = false;
-      });
-
-      _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-        if (!mounted) return;
-        setState(() => _seconds++);
-        if (_seconds >= 15) {
-          _stopRecording();
-        }
-      });
-    } catch (error) {
-      _showMessage('Could not start recording: $error');
-    }
-  }
-
-  Future<void> _stopRecording() async {
-    if (!_isRecording) return;
-    _recordingTimer?.cancel();
-    _recordingTimer = null;
-
-    try {
-      await _recorder.stop();
-      await _audioSubscription?.cancel();
-      _audioSubscription = null;
-
-      if (!mounted) return;
-      setState(() {
-        _isRecording = false;
-        _hasRecording = _audioBytes.isNotEmpty;
-      });
-
-      if (_audioBytes.isEmpty) {
-        _showMessage('No audio was recorded. Try again.');
-      }
-    } catch (error) {
-      if (mounted) setState(() => _isRecording = false);
-      _showMessage('Could not stop recording: $error');
-    }
-  }
-
-  Future<void> _sendRecording() async {
-    if (!_hasRecording || _isSending || !widget.isOnline) return;
-
-    setState(() => _isSending = true);
-    try {
-      final pcm = Uint8List.fromList(_audioBytes);
-      await widget.service.sendVoiceMessage(pcm);
-      if (!mounted) return;
-      setState(() {
-        _hasRecording = false;
-        _audioBytes.clear();
-      });
-      _showMessage('Voice message sent to ${widget.service.ipAddress}.');
-    } catch (error) {
-      _showMessage('Failed to send voice message: $error');
-    } finally {
-      if (mounted) setState(() => _isSending = false);
-    }
-  }
-
-  void _showMessage(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  @override
-  void dispose() {
-    _recordingTimer?.cancel();
-    _audioSubscription?.cancel();
-    _recorder.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final String time = '00:${_seconds.toString().padLeft(2, '0')} / 00:15';
-
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(top: 14, bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFFEFF5FC),
-        borderRadius: BorderRadius.circular(14),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[
+                  AppColors.mint.withValues(alpha: 0.25),
+                  AppColors.surfaceElevated,
+                ],
+              ),
+              border: Border.all(
+                color: AppColors.mint.withValues(alpha: 0.45),
+                width: 1.2,
+              ),
+            ),
+            child: const Icon(
+              Icons.health_and_safety_rounded,
+              color: AppColors.mint,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    const Text(
+                      'Smart Helmet',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    if (isOnline && helmetId.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.mint.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          helmetId,
+                          style: AppTextStyles.micro.copyWith(
+                            color: AppColors.mint,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitles[_currentTabIndex],
+                  style: AppTextStyles.caption,
+                ),
+              ],
+            ),
+          ),
+          InkWell(
+            onTap: _showDiagnosticsSheet,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.borderSubtle),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: <Widget>[
+                  Icon(
+                    hasAlarm && isOnline
+                        ? Icons.notifications_active_rounded
+                        : Icons.notifications_none_rounded,
+                    color: AppColors.textPrimary,
+                    size: 21,
+                  ),
+                  Positioned(
+                    top: 9,
+                    right: 10,
+                    child: PulseDot(
+                      color: bellDotColor,
+                      size: 7,
+                      animate: (hasAlarm && isOnline) || isOnline,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
+    );
+  }
+
+  Widget _buildOverviewTab({
+    required String helmetId,
+    required int connectedCount,
+    required int activeAlerts,
+    required int workersSafe,
+    required int offlineCount,
+  }) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Row(
-            children: [
-              Icon(Icons.mic, color: Color(0xFF163D70)),
-              SizedBox(width: 8),
-              Text(
-                'Voice message to helmet',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+        children: <Widget>[
+          HeroHelmetCard(
+            isLoading: isLoading,
+            isOnline: isOnline,
+            hasAlarm: hasAlarm,
+            helmetId: helmetId,
+            ipAddress: discoveredIpAddress,
+            data: helmetData,
+            onInspectTap: () => setState(() => _currentTabIndex = 1),
+          ),
+          const SizedBox(height: 16),
+          QuickNavGrid(
+            items: <QuickNavItem>[
+              QuickNavItem(
+                label: 'Vitals',
+                icon: Icons.favorite_rounded,
+                color: AppColors.crimson,
+                onTap: () => setState(() => _currentTabIndex = 1),
+              ),
+              QuickNavItem(
+                label: 'Sensors',
+                icon: Icons.sensors_rounded,
+                color: AppColors.cyan,
+                onTap: () => setState(() => _currentTabIndex = 2),
+              ),
+              QuickNavItem(
+                label: 'Trends',
+                icon: Icons.show_chart_rounded,
+                color: AppColors.amber,
+                onTap: () => setState(() => _currentTabIndex = 2),
+              ),
+              QuickNavItem(
+                label: 'Voice',
+                icon: Icons.mic_rounded,
+                color: AppColors.mint,
+                onTap: () => setState(() => _currentTabIndex = 3),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            _isRecording ? 'Recording... $time' : (_hasRecording ? 'Recording ready to send' : 'Maximum recording time: 15 seconds'),
-            style: const TextStyle(color: Colors.black54, fontSize: 12),
+          const SizedBox(height: 22),
+          const Row(
+            children: <Widget>[
+              Text('Dashboard', style: AppTextStyles.sectionTitle),
+              Spacer(),
+              Text('Safety Overview', style: AppTextStyles.caption),
+            ],
           ),
           const SizedBox(height: 12),
           Row(
-            children: [
+            children: <Widget>[
               Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: (!widget.isOnline || _isSending)
-                      ? null
-                      : (_isRecording ? _stopRecording : _startRecording),
-                  icon: Icon(_isRecording ? Icons.stop : Icons.mic),
-                  label: Text(_isRecording ? 'Stop' : 'Record voice'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: _isRecording ? Colors.red : const Color(0xFF163D70),
-                  ),
+                child: StatCard(
+                  title: 'Connected Helmets',
+                  value: isLoading
+                      ? '--'
+                      : connectedCount.toString().padLeft(2, '0'),
+                  icon: Icons.sensors_rounded,
+                  color: AppColors.cyan,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: StatCard(
+                  title: 'Active Alerts',
+                  value: isLoading
+                      ? '--'
+                      : activeAlerts.toString().padLeft(2, '0'),
+                  icon: Icons.warning_amber_rounded,
+                  color: AppColors.crimson,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: StatCard(
+                  title: 'Workers Safe',
+                  value: isLoading
+                      ? '--'
+                      : workersSafe.toString().padLeft(2, '0'),
+                  icon: Icons.health_and_safety_rounded,
+                  color: AppColors.mint,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: StatCard(
+                  title: 'Offline Helmets',
+                  value: isLoading
+                      ? '--'
+                      : offlineCount.toString().padLeft(2, '0'),
+                  icon: Icons.wifi_off_rounded,
+                  color: AppColors.slate,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          const Text(
+            'Helmets Overview',
+            style: AppTextStyles.sectionTitle,
+          ),
+          const SizedBox(height: 12),
+          if (isLoading)
+            const LoadingSkeletonCard()
+          else if (isOnline)
+            HelmetCard(
+              helmetId: helmetId,
+              data: helmetData!,
+              isOnline: true,
+              service: helmetService!,
+              sensorHistory: sensorHistory,
+              aiState: _aiState,
+              ai5State: _ai5State,
+            )
+          else
+            const OfflineRadarCard(),
+          const SizedBox(height: 18),
+          SystemStatusBanner(
+            isLoading: isLoading,
+            isOnline: isOnline,
+            ipAddress: discoveredIpAddress,
+            onTap: () => setState(() => _currentTabIndex = 3),
+          ),
+          if (errorMessage != null && !isLoading) ...<Widget>[
+            const SizedBox(height: 12),
+            _buildErrorCard(errorMessage!),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVitalsTab() {
+    if (isLoading) {
+      return const SingleChildScrollView(
+        padding: EdgeInsets.all(16),
+        child: LoadingSkeletonCard(),
+      );
+    }
+
+    if (!isOnline || helmetData == null) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: <Widget>[
+            const OfflineRadarCard(
+              title: 'Vitals Monitor Unavailable',
+              subtitle: 'Connect a Smart Helmet to view live BPM and ECG.',
+            ),
+            if (errorMessage != null) ...<Widget>[
+              const SizedBox(height: 12),
+              _buildErrorCard(errorMessage!),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final bool mpuReady = helmetData!['mpu_ready'] == true;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          AlarmBannerCard(alarm: hasAlarm),
+          const SizedBox(height: 14),
+          HeartMonitorPanel(data: helmetData!),
+          const SizedBox(height: 20),
+          const Text(
+            'Motion & Impact Safety',
+            style: AppTextStyles.sectionTitle,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: SensorTile(
+                  title: 'Vibration',
+                  value: _formatDataValue('vibration'),
+                  icon: Icons.vibration_rounded,
+                  color: AppColors.violet,
+                  subtitle: 'Impact telemetry',
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: (_hasRecording && !_isRecording && !_isSending && widget.isOnline)
-                      ? _sendRecording
-                      : null,
-                  icon: _isSending
-                      ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                      : const Icon(Icons.send),
-                  label: Text(_isSending ? 'Sending...' : 'Send'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF163D70),
-                    foregroundColor: Colors.white,
-                  ),
+                child: SensorTile(
+                  title: 'Gyro Magnitude',
+                  value: _formatDataValue('gyro_magnitude'),
+                  icon: Icons.screen_rotation_rounded,
+                  color: AppColors.cyan,
+                  subtitle: 'Motion vector',
                 ),
               ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class SensorTile extends StatelessWidget {
-  final String title;
-  final String value;
-  final IconData icon;
-  final Color color;
-
-  const SensorTile({
-    super.key,
-    required this.title,
-    required this.value,
-    required this.icon,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF4F6FA),
-        borderRadius: BorderRadius.circular(12),
-      ),
-
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            icon,
-            color: color,
-            size: 23,
-          ),
-
           const SizedBox(height: 10),
-
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-
-          const SizedBox(height: 4),
-
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 11,
-              color: Colors.grey.shade600,
-            ),
+          SensorTile(
+            title: 'MPU6050 Inertial Module',
+            value: mpuReady ? 'READY' : 'ERROR',
+            icon: Icons.memory_rounded,
+            color: mpuReady ? AppColors.mint : AppColors.crimson,
+            subtitle: mpuReady
+                ? 'Accelerometer & gyroscope calibrated'
+                : 'Check helmet inertial sensor wiring',
           ),
         ],
       ),
     );
   }
-}
 
-class StatCard extends StatelessWidget {
-  final String title;
-  final String value;
-  final IconData icon;
-  final Color color;
+  Widget _buildTrendsTab() {
+    final double temp = _numDataValue('temperature');
+    final double hum = _numDataValue('humidity');
+    final double gas = _numDataValue('gas_raw');
+    final double vib = _numDataValue('vibration');
+    final bool mpuReady = helmetData?['mpu_ready'] == true;
 
-  const StatCard({
-    super.key,
-    required this.title,
-    required this.value,
-    required this.icon,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-      ),
-
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            icon,
-            color: color,
-            size: 28,
-          ),
-
-          const SizedBox(height: 12),
-
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 25,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-
-          const SizedBox(height: 4),
-
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 12,
-              color: Colors.grey.shade600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-
-class HeartMonitorPanel extends StatelessWidget {
-  final Map<String, dynamic> data;
-  const HeartMonitorPanel({super.key, required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    final bpm = data['heart_rate'];
-    final samplesRaw = data['ecg_samples'];
-    final samples = samplesRaw is List
-        ? samplesRaw.whereType<num>().map((e) => e.toDouble()).toList()
-        : <double>[];
-    final bpmText = bpm is num && bpm > 0 ? bpm.toStringAsFixed(0) : '--';
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF4F6FA),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Row(children: [
-            Icon(Icons.favorite, color: Colors.red),
-            SizedBox(width: 8),
-            Text('Heart Monitor', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          ]),
-          const SizedBox(height: 12),
-          Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Text(bpmText, style: const TextStyle(fontSize: 34, fontWeight: FontWeight.bold)),
-            const Padding(
-              padding: EdgeInsets.only(bottom: 7, left: 7),
-              child: Text('BPM', style: TextStyle(color: Colors.black54, fontWeight: FontWeight.w600)),
-            ),
-            const Spacer(),
-            Text(samples.isEmpty ? 'Waiting for ECG' : 'ECG signal received',
-                style: TextStyle(fontSize: 11, color: samples.isEmpty ? Colors.grey : Colors.green)),
-          ]),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 120,
+        children: <Widget>[
+          Container(
             width: double.infinity,
-            child: samples.length < 2
-                ? const Center(child: Text('Waiting for ECG samples from ESP32...', style: TextStyle(color: Colors.black45, fontSize: 12)))
-                : CustomPaint(painter: SignalChartPainter(samples)),
+            padding: const EdgeInsets.all(16),
+            decoration: AppDecorations.card(radius: 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    const Text(
+                      'Live Sensor Gauges',
+                      style: AppTextStyles.cardTitle,
+                    ),
+                    const Spacer(),
+                    StatusPill(
+                      label: isOnline ? 'LIVE' : 'OFFLINE',
+                      color: isOnline ? AppColors.mint : AppColors.slate,
+                      animateDot: isOnline,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Expanded(
+                      child: CircularMetricGauge(
+                        label: 'Temp',
+                        valueText: isOnline
+                            ? _formatDataValue('temperature', decimals: 1)
+                            : '--',
+                        unit: '°C',
+                        progress: isOnline ? (temp / 60).clamp(0.06, 1.0) : 0,
+                        color: AppColors.amber,
+                      ),
+                    ),
+                    Expanded(
+                      child: CircularMetricGauge(
+                        label: 'Humidity',
+                        valueText: isOnline
+                            ? _formatDataValue('humidity', decimals: 0)
+                            : '--',
+                        unit: '%',
+                        progress: isOnline ? (hum / 100).clamp(0.06, 1.0) : 0,
+                        color: AppColors.cyan,
+                      ),
+                    ),
+                    Expanded(
+                      child: CircularMetricGauge(
+                        label: 'Gas Raw',
+                        valueText: isOnline
+                            ? _formatDataValue('gas_raw', decimals: 0)
+                            : '--',
+                        unit: 'ADC',
+                        progress: isOnline ? (gas / 1023).clamp(0.06, 1.0) : 0,                        color: AppColors.mint,
+                      ),
+                    ),
+                    Expanded(
+                      child: CircularMetricGauge(
+                        label: 'Vibration',
+                        valueText: isOnline
+                            ? _formatDataValue('vibration', decimals: 1)
+                            : '--',
+                        unit: 'g',
+                        progress: isOnline ? (vib / 10).clamp(0.06, 1.0) : 0,
+                        color: AppColors.violet,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 5),
-          const Text('ECG raw signal • Not a medical diagnosis',
-              style: TextStyle(fontSize: 10, color: Colors.black45)),
+          const SizedBox(height: 14),
+          SensorHistoryChart(history: sensorHistory),
+          const SizedBox(height: 18),
+          const Text(
+            'Detailed Readings',
+            style: AppTextStyles.sectionTitle,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: SensorTile(
+                  title: 'Temperature',
+                  value: isOnline
+                      ? '${_formatDataValue('temperature')} °C'
+                      : '-- °C',
+                  icon: Icons.thermostat_rounded,
+                  color: AppColors.amber,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SensorTile(
+                  title: 'Humidity',
+                  value: isOnline
+                      ? '${_formatDataValue('humidity')} %'
+                      : '-- %',
+                  icon: Icons.water_drop_rounded,
+                  color: AppColors.cyan,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: SensorTile(
+                  title: 'Gas Raw',
+                  value: isOnline
+                      ? _formatDataValue('gas_raw', decimals: 0)
+                      : '--',
+                  icon: Icons.air_rounded,
+                  color: AppColors.mint,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SensorTile(
+                  title: 'Vibration',
+                  value: isOnline ? _formatDataValue('vibration') : '--',
+                  icon: Icons.vibration_rounded,
+                  color: AppColors.violet,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: SensorTile(
+                  title: 'Gyro Magnitude',
+                  value: isOnline ? _formatDataValue('gyro_magnitude') : '--',
+                  icon: Icons.screen_rotation_rounded,
+                  color: AppColors.slate,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SensorTile(
+                  title: 'MPU6050',
+                  value: isOnline ? (mpuReady ? 'READY' : 'ERROR') : '--',
+                  icon: Icons.memory_rounded,
+                  color: !isOnline
+                      ? AppColors.slate
+                      : (mpuReady ? AppColors.mint : AppColors.crimson),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SensorTile(
+            title: 'Acceleration Magnitude',
+            value: isOnline ? _formatDataValue('acc_mag', decimals: 3) : '--',
+            icon: Icons.speed_rounded,
+            color: AppColors.violet,
+            subtitle: 'm/s²',
+          ),
         ],
       ),
     );
   }
-}
 
-class SensorHistoryChart extends StatelessWidget {
-  final List<Map<String, double>> history;
-  const SensorHistoryChart({super.key, required this.history});
+  Widget _buildCommsTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (helmetService != null)
+            VoiceMessagePanel(service: helmetService!, isOnline: isOnline)
+          else
+            const OfflineRadarCard(
+              title: 'Voice Intercom Standby',
+              subtitle:
+                  'Waiting to discover a Smart Helmet on Wi-Fi before sending audio.',
+            ),
+          const SizedBox(height: 16),
+          SystemStatusBanner(
+            isLoading: isLoading,
+            isOnline: isOnline,
+            ipAddress: discoveredIpAddress,
+          ),
+          const SizedBox(height: 14),
+          _buildDiagnosticsDetails(),
+          if (errorMessage != null && !isLoading) ...<Widget>[
+            const SizedBox(height: 12),
+            _buildErrorCard(errorMessage!),
+          ],
+        ],
+      ),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    final series = <String, List<double>>{
-      'Temperature (°C)': history.map((e) => e['temperature'] ?? 0).toList(),
-      'Humidity (%)': history.map((e) => e['humidity'] ?? 0).toList(),
-      'Gas raw': history.map((e) => e['gas_raw'] ?? 0).toList(),
-      'Vibration': history.map((e) => e['vibration'] ?? 0).toList(),
-    };
+  Widget _buildDiagnosticsDetails() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: AppDecorations.card(radius: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text('Telemetry Link & Hardware', style: AppTextStyles.cardTitle),
+          const SizedBox(height: 12),
+          _diagRow('Helmet ID', discoveredHelmetId ?? 'Not discovered'),
+          const Divider(height: 18),
+          _diagRow('IP Address', discoveredIpAddress ?? '--'),
+          const Divider(height: 18),
+          _diagRow('Discovery Port', 'UDP 4211 (every 10s)'),
+          const Divider(height: 18),
+          _diagRow('Telemetry Poll', 'HTTP /data (every 200ms)'),
+          const Divider(height: 18),
+          _diagRow('Voice Channel', 'TCP Port 81 (16 kHz PCM)'),
+          const Divider(height: 18),
+          _diagRow(
+            'History Buffer',
+            '${sensorHistory.length} / 60 points (3s interval)',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _diagRow(String label, String value) {
+    return Row(
+      children: <Widget>[
+        Text(label, style: AppTextStyles.caption),
+        const Spacer(),
+        Text(
+          value,
+          style: AppTextStyles.caption.copyWith(
+            color: AppColors.textPrimary,
+            fontWeight: FontWeight.w600,
+            fontFeatures: AppTextStyles.tabular,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildErrorCard(String message) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Sensor Trends', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 4),
-        const Text('Live readings collected while this screen is open',
-            style: TextStyle(fontSize: 10, color: Colors.black45)),
-        const SizedBox(height: 12),
-        for (final entry in series.entries) ...[
-          Text(entry.key, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 5),
-          SizedBox(height: 48, width: double.infinity,
-              child: CustomPaint(painter: TrendChartPainter(entry.value))),
-          const SizedBox(height: 10),
+      decoration: AppDecorations.card(
+        radius: 16,
+        borderColor: AppColors.crimson.withValues(alpha: 0.35),
+        gradientColors: <Color>[
+          AppColors.crimson.withValues(alpha: 0.14),
+          const Color(0xFF0E131B),
         ],
-      ]),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Icon(
+            Icons.error_outline_rounded,
+            color: AppColors.crimson,
+            size: 18,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Connection error: $message',
+              style: AppTextStyles.caption.copyWith(
+                color: AppColors.crimson,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
-}
 
-class SignalChartPainter extends CustomPainter {
-  final List<double> values;
-  SignalChartPainter(this.values);
+  Widget _buildBottomNavBar() {
+    const List<(IconData, IconData, String)> navItems =
+        <(IconData, IconData, String)>[
+      (Icons.dashboard_rounded, Icons.dashboard_outlined, 'Overview'),
+      (Icons.favorite_rounded, Icons.favorite_border_rounded, 'Vitals'),
+      (Icons.show_chart_rounded, Icons.show_chart_rounded, 'Trends'),
+      (Icons.mic_rounded, Icons.mic_none_rounded, 'Voice'),
+    ];
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final grid = Paint()..color = const Color(0xFFE3E8EF)..strokeWidth = 0.7;
-    for (int i = 1; i < 4; i++) {
-      final y = size.height * i / 4;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-    if (values.length < 2) return;
-    final minV = values.reduce(math.min);
-    final maxV = values.reduce(math.max);
-    final range = (maxV - minV).abs() < 1 ? 1.0 : maxV - minV;
-    final path = Path();
-    for (int i = 0; i < values.length; i++) {
-      final x = i * size.width / (values.length - 1);
-      final y = size.height - ((values[i] - minV) / range) * (size.height - 8) - 4;
-      if (i == 0) { path.moveTo(x, y); } else { path.lineTo(x, y); }
-    }
-    final paint = Paint()..color = Colors.red..strokeWidth = 1.6..style = PaintingStyle.stroke;
-    canvas.drawPath(path, paint);
+    return Container(
+      decoration: const BoxDecoration(
+        color: AppColors.backgroundSecondary,
+        border: Border(
+          top: BorderSide(color: AppColors.borderSubtle, width: 1),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            children: List<Widget>.generate(navItems.length, (index) {
+              final bool active = _currentTabIndex == index;
+              final (IconData activeIcon, IconData idleIcon, String label) =
+                  navItems[index];
+
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _currentTabIndex = index),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        height: 3,
+                        width: active ? 24 : 0,
+                        margin: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(
+                          color: AppColors.mint,
+                          borderRadius: BorderRadius.circular(999),
+                          boxShadow: active
+                              ? <BoxShadow>[
+                                  BoxShadow(
+                                    color:
+                                        AppColors.mint.withValues(alpha: 0.55),
+                                    blurRadius: 8,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                      ),
+                      Icon(
+                        active ? activeIcon : idleIcon,
+                        size: 22,
+                        color: active ? AppColors.mint : AppColors.textMuted,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                          color: active ? AppColors.mint : AppColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(covariant SignalChartPainter oldDelegate) => oldDelegate.values != values;
-}
-
-class TrendChartPainter extends CustomPainter {
-  final List<double> values;
-  TrendChartPainter(this.values);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final grid = Paint()..color = const Color(0xFFE8EDF3)..strokeWidth = 0.7;
-    canvas.drawLine(Offset(0, size.height / 2), Offset(size.width, size.height / 2), grid);
-    if (values.length < 2) return;
-    final minV = values.reduce(math.min);
-    final maxV = values.reduce(math.max);
-    final range = (maxV - minV).abs() < 0.001 ? 1.0 : maxV - minV;
-    final path = Path();
-    for (int i = 0; i < values.length; i++) {
-      final x = i * size.width / (values.length - 1);
-      final y = size.height - ((values[i] - minV) / range) * (size.height - 6) - 3;
-      if (i == 0) { path.moveTo(x, y); } else { path.lineTo(x, y); }
-    }
-    final paint = Paint()..color = const Color(0xFF2476D2)..strokeWidth = 1.8..style = PaintingStyle.stroke;
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant TrendChartPainter oldDelegate) => oldDelegate.values != values;
 }
