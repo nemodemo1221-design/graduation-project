@@ -1,256 +1,147 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:graduation_project/helmet_service.dart';
 import 'package:graduation_project/main.dart';
 import 'package:graduation_project/services/ai_prediction_service.dart';
-
-class _FakeAiInterpreter implements AiInterpreter {
-  final List<int> inputShape;
-  final List<int> outputShape;
-  final List<double> Function(Float32List normalizedInput) onRun;
-
-  int runCount = 0;
-  int closeCount = 0;
-  Float32List? lastNormalizedInput;
-  List<int>? lastInputShape;
-
-  _FakeAiInterpreter({
-    this.inputShape = const <int>[1, 7],
-    this.outputShape = const <int>[1, 3],
-    required this.onRun,
-  });
-
-  @override
-  List<int> getInputShape() => inputShape;
-
-  @override
-  List<int> getOutputShape() => outputShape;
-
-  @override
-  void run(Object input, Object output) {
-    runCount++;
-    final List<Float32List> inputList = input as List<Float32List>;
-    lastInputShape = <int>[inputList.length, inputList.first.length];
-    lastNormalizedInput = Float32List.fromList(inputList.first);
-
-    final List<double> probs = onRun(lastNormalizedInput!);
-    final List<List<double>> outputList = output as List<List<double>>;
-    for (int i = 0; i < probs.length; i++) {
-      outputList[0][i] = probs[i];
-    }
-  }
-
-  @override
-  void close() {
-    closeCount++;
-  }
-}
+import 'package:graduation_project/services/esp32_ai_mapper.dart';
+import 'package:graduation_project/theme/app_theme.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const Map<String, dynamic> validPayload = <String, dynamic>{
+  const Map<String, dynamic> baseOnlinePayload = <String, dynamic>{
     'device_id': 'HELMET_001',
     'status': 'online',
     'alarm': false,
-    // Intentionally out of order and mixed with extra ESP32 keys:
-    'gyro_mag': 94.49305594588498,
-    'acc_mag': 10.67825811698266,
-    'MQ135': 445.06735947244033,
-    'humidity': 50.05641141666054,
-    'env_temp': 33.714744466833565,
-    'SpO2': 94.06561400040181,
-    'HR': 96.26800398188992,
-    'temperature': 33.7,
-    'gas_raw': 445,
+    'mpu_ready': true,
+    'env_temp': 33.7,
+    'humidity': 50.1,
+    'MQ135': 445,
+    'acc_mag': 10.68,
+    'gyro_mag': 94.49,
+    'HR': 96,
+    'SpO2': 94.1,
+    'ai_ready': true,
+    'ai_valid': true,
+    'ai_class': 0,
+    'ai_green': 0.925,
+    'ai_red': 0.021,
+    'ai_yellow': 0.054,
+    'ai_inference_us': 412,
   };
 
-  group('Asset & Metadata verification', () {
-    test('model_metadata.json and model.tflite load from rootBundle', () async {
-      final String metadataRaw =
-          await rootBundle.loadString('assets/ml/model_metadata.json');
-      expect(metadataRaw, contains('StandardScaler'.substring(0, 0))); // non-empty
-      expect(metadataRaw.isNotEmpty, isTrue);
+  group('Esp32AiMapper', () {
+    test('maps valid ESP32 JSON for ai_class 0 (GREEN), 1 (RED), and 2 (YELLOW)',
+        () {
+      final AiPredictionState greenState =
+          Esp32AiMapper.mapToPredictionState(baseOnlinePayload);
+      expect(greenState.status, AiPredictionStatus.predicted);
+      expect(greenState.result, isNotNull);
+      expect(greenState.result!.predictedLabel, 'green');
+      expect(greenState.result!.predictedLabelUpper, 'GREEN');
+      expect(greenState.result!.percentageFor('green'), closeTo(92.5, 1e-6));
+      expect(greenState.result!.percentageFor('red'), closeTo(2.1, 1e-6));
+      expect(greenState.result!.percentageFor('yellow'), closeTo(5.4, 1e-6));
+      expect(greenState.result!.highestPercentage, closeTo(92.5, 1e-6));
+      expect(greenState.result!.inferenceTimeUs, 412);
 
-      final ByteData modelBytes =
-          await rootBundle.load('assets/ml/model.tflite');
-      expect(modelBytes.lengthInBytes, 12956);
+      final Map<String, dynamic> redPayload =
+          Map<String, dynamic>.from(baseOnlinePayload)
+            ..['ai_class'] = 1
+            ..['ai_green'] = 0.05
+            ..['ai_red'] = 0.85
+            ..['ai_yellow'] = 0.10
+            ..['ai_inference_us'] = 389;
+      final AiPredictionState redState =
+          Esp32AiMapper.mapToPredictionState(redPayload);
+      expect(redState.status, AiPredictionStatus.predicted);
+      expect(redState.result!.predictedLabelUpper, 'RED');
+      expect(redState.result!.percentageFor('red'), closeTo(85.0, 1e-6));
+      expect(redState.result!.inferenceTimeUs, 389);
+
+      final Map<String, dynamic> yellowPayload =
+          Map<String, dynamic>.from(baseOnlinePayload)
+            ..['ai_class'] = 2
+            ..['ai_green'] = 0.14
+            ..['ai_red'] = 0.215
+            ..['ai_yellow'] = 0.645
+            ..['ai_inference_us'] = 405;
+      final AiPredictionState yellowState =
+          Esp32AiMapper.mapToPredictionState(yellowPayload);
+      expect(yellowState.status, AiPredictionStatus.predicted);
+      expect(yellowState.result!.predictedLabelUpper, 'YELLOW');
+      expect(yellowState.result!.percentageFor('yellow'), closeTo(64.5, 1e-6));
+      expect(yellowState.result!.inferenceTimeUs, 405);
     });
-  });
 
-  group('AiPredictionService', () {
-    test('initializes once, normalizes in exact metadata order with [1,7] float32, and computes 3 probabilities', () async {
-      int builderCalls = 0;
-      late _FakeAiInterpreter fakeInterpreter;
+    test('returns initializing state when ai_ready is false', () {
+      final Map<String, dynamic> notReadyPayload =
+          Map<String, dynamic>.from(baseOnlinePayload)..['ai_ready'] = false;
+      final AiPredictionState state =
+          Esp32AiMapper.mapToPredictionState(notReadyPayload);
+      expect(state.status, AiPredictionStatus.initializing);
+      expect(state.result, isNull);
+    });
 
-      final AiPredictionService service = AiPredictionService(
-        interpreterBuilder: (Uint8List modelBytes) async {
-          builderCalls++;
-          expect(modelBytes.length, 12956);
-          fakeInterpreter = _FakeAiInterpreter(
-            onRun: (_) => <double>[0.925, 0.021, 0.054],
-          );
-          return fakeInterpreter;
-        },
+    test('returns waiting state without stale result when ai_valid is false',
+        () {
+      final Map<String, dynamic> invalidPayload =
+          Map<String, dynamic>.from(baseOnlinePayload)..['ai_valid'] = false;
+      final AiPredictionState state =
+          Esp32AiMapper.mapToPredictionState(invalidPayload);
+      expect(state.status, AiPredictionStatus.waitingForValidData);
+      expect(state.result, isNull);
+    });
+
+    test('returns waiting state when connection is offline or payload is null',
+        () {
+      expect(
+        Esp32AiMapper.mapToPredictionState(null).status,
+        AiPredictionStatus.waitingForValidData,
       );
 
-      await service.initialize();
-      await service.initialize(); // Idempotent; must reuse interpreter.
-      expect(builderCalls, 1);
-      expect(service.isInitialized, isTrue);
-      expect(service.metadata!.features, <String>[
-        'HR',
-        'SpO2',
-        'env_temp',
-        'humidity',
-        'MQ135',
-        'acc_mag',
-        'gyro_mag',
-      ]);
-      expect(service.metadata!.labels, <String>['green', 'red', 'yellow']);
+      final Map<String, dynamic> offlinePayload =
+          Map<String, dynamic>.from(baseOnlinePayload)
+            ..['status'] = 'offline';
+      final AiPredictionState offlineState =
+          Esp32AiMapper.mapToPredictionState(offlinePayload);
+      expect(offlineState.status, AiPredictionStatus.waitingForValidData);
+      expect(offlineState.result, isNull);
+    });
 
-      // Payload set exactly to metadata mean -> normalized input should be ~0.0.
-      final AiPredictionResult result = await service.predict(validPayload);
-      expect(fakeInterpreter.runCount, 1);
-      expect(fakeInterpreter.lastInputShape, <int>[1, 7]);
-      expect(fakeInterpreter.lastNormalizedInput, isA<Float32List>());
-      for (final double v in fakeInterpreter.lastNormalizedInput!) {
-        expect(v, closeTo(0.0, 1e-5));
-      }
-
-      expect(result.predictedLabel, 'green');
-      expect(result.predictedLabelUpper, 'GREEN');
-      expect(result.percentageFor('green'), closeTo(92.5, 1e-6));
-      expect(result.percentageFor('red'), closeTo(2.1, 1e-6));
-      expect(result.percentageFor('yellow'), closeTo(5.4, 1e-6));
-
-      // Verify exact StandardScaler calculation with offset values.
-      final Map<String, dynamic> shiftedPayload = <String, dynamic>{
-        'HR': service.metadata!.mean[0] + service.metadata!.scale[0] * 1.5,
-        'SpO2': service.metadata!.mean[1] - service.metadata!.scale[1] * 2.0,
-        'env_temp': service.metadata!.mean[2] + service.metadata!.scale[2] * 0.5,
-        'humidity': service.metadata!.mean[3] - service.metadata!.scale[3] * 1.0,
-        'MQ135': service.metadata!.mean[4] + service.metadata!.scale[4] * 3.0,
-        'acc_mag': service.metadata!.mean[5] - service.metadata!.scale[5] * 0.25,
-        'gyro_mag': service.metadata!.mean[6] + service.metadata!.scale[6] * 2.5,
-      };
-      await service.predict(shiftedPayload);
-      expect(builderCalls, 1);
-      expect(fakeInterpreter.runCount, 2);
-
-      final List<double> expectedNormalized = <double>[
-        1.5,
-        -2.0,
-        0.5,
-        -1.0,
-        3.0,
-        -0.25,
-        2.5,
+    test('rejects missing, null, out-of-range, NaN, and non-numeric AI fields',
+        () {
+      final List<Map<String, dynamic>> badPayloads = <Map<String, dynamic>>[
+        Map<String, dynamic>.from(baseOnlinePayload)..remove('ai_ready'),
+        Map<String, dynamic>.from(baseOnlinePayload)..['ai_valid'] = 'true',
+        Map<String, dynamic>.from(baseOnlinePayload)..['ai_class'] = 3,
+        Map<String, dynamic>.from(baseOnlinePayload)..['ai_class'] = -1,
+        Map<String, dynamic>.from(baseOnlinePayload)..['ai_class'] = 1.5,
+        Map<String, dynamic>.from(baseOnlinePayload)..['ai_green'] = null,
+        Map<String, dynamic>.from(baseOnlinePayload)..['ai_red'] = double.nan,
+        Map<String, dynamic>.from(baseOnlinePayload)
+          ..['ai_yellow'] = double.infinity,
+        Map<String, dynamic>.from(baseOnlinePayload)..['ai_green'] = -0.5,
+        Map<String, dynamic>.from(baseOnlinePayload)..['ai_red'] = 101.5,
       ];
-      for (int i = 0; i < 7; i++) {
+
+      for (final Map<String, dynamic> bad in badPayloads) {
+        final AiPredictionState state =
+            Esp32AiMapper.mapToPredictionState(bad);
         expect(
-          fakeInterpreter.lastNormalizedInput![i],
-          closeTo(expectedNormalized[i], 1e-5),
+          state.status,
+          AiPredictionStatus.waitingForValidData,
+          reason: 'Failed for payload: $bad',
         );
+        expect(state.result, isNull);
+        expect(state.invalidFields, isNotEmpty);
       }
-
-      service.dispose();
-      expect(fakeInterpreter.closeCount, 1);
-    });
-
-    test('rejects missing, null, NaN, infinite, and non-numeric sensor readings without reusing stale predictions', () async {
-      late _FakeAiInterpreter fakeInterpreter;
-      final AiPredictionService service = AiPredictionService(
-        interpreterBuilder: (Uint8List _) async {
-          fakeInterpreter = _FakeAiInterpreter(
-            onRun: (_) => <double>[0.10, 0.78, 0.12],
-          );
-          return fakeInterpreter;
-        },
-      );
-
-      // 1. Valid prediction first
-      final AiPredictionState? validState =
-          await service.evaluateSensorData(validPayload);
-      expect(validState, isNotNull);
-      expect(validState!.status, AiPredictionStatus.predicted);
-      expect(validState.result!.predictedLabelUpper, 'RED');
-      expect(fakeInterpreter.runCount, 1);
-
-      // 2. Identical valid payload does not trigger duplicate inference
-      final AiPredictionState? duplicateState =
-          await service.evaluateSensorData(validPayload);
-      expect(duplicateState, isNull);
-      expect(fakeInterpreter.runCount, 1);
-
-      // 3. Invalid payloads clear old prediction and return waiting state
-      final List<Map<String, dynamic>> invalidPayloads = <Map<String, dynamic>>[
-        Map<String, dynamic>.from(validPayload)..remove('SpO2'),
-        Map<String, dynamic>.from(validPayload)..['HR'] = null,
-        Map<String, dynamic>.from(validPayload)..['MQ135'] = double.nan,
-        Map<String, dynamic>.from(validPayload)..['acc_mag'] = double.infinity,
-        Map<String, dynamic>.from(validPayload)
-          ..['gyro_mag'] = double.negativeInfinity,
-        Map<String, dynamic>.from(validPayload)..['env_temp'] = '33.7',
-        Map<String, dynamic>.from(validPayload)..['humidity'] = true,
-      ];
-
-      for (final Map<String, dynamic> bad in invalidPayloads) {
-        final AiPredictionState? badState = await service.evaluateSensorData(bad);
-        expect(badState, isNotNull);
-        expect(badState!.status, AiPredictionStatus.waitingForValidData);
-        expect(badState.result, isNull);
-        expect(badState.message, 'Waiting for valid sensor readings...');
-        expect(badState.invalidFields, isNotEmpty);
-      }
-      expect(fakeInterpreter.runCount, 1);
-
-      // 4. After invalid data cleared cache, valid data runs inference again
-      final AiPredictionState? recoveredState =
-          await service.evaluateSensorData(validPayload);
-      expect(recoveredState, isNotNull);
-      expect(recoveredState!.status, AiPredictionStatus.predicted);
-      expect(fakeInterpreter.runCount, 2);
-
-      service.dispose();
-    });
-
-    test('fails initialization cleanly if tensor shape is not [1, 7]', () async {
-      final AiPredictionService service = AiPredictionService(
-        interpreterBuilder: (Uint8List _) async => _FakeAiInterpreter(
-          inputShape: const <int>[1, 6],
-          onRun: (_) => <double>[0.33, 0.33, 0.34],
-        ),
-      );
-
-      await expectLater(service.initialize(), throwsStateError);
-      expect(service.isInitialized, isFalse);
-      expect(service.initializationError, contains('[1, 7]'));
-
-      final AiPredictionState? state =
-          await service.evaluateSensorData(validPayload);
-      expect(state!.status, AiPredictionStatus.error);
-    });
-
-    test('fails initialization cleanly if output tensor shape is not [1, 3]', () async {
-      final AiPredictionService service = AiPredictionService(
-        interpreterBuilder: (Uint8List _) async => _FakeAiInterpreter(
-          outputShape: const <int>[1, 2],
-          onRun: (_) => <double>[0.5, 0.5],
-        ),
-      );
-
-      await expectLater(service.initialize(), throwsStateError);
-      expect(service.isInitialized, isFalse);
-      expect(service.initializationError, contains('[1, 3]'));
     });
   });
 
-  group('AiClassificationCard & HelmetCard UI', () {
-    testWidgets('displays all three probabilities and Current AI Alert and updates automatically',
+  group('AiClassificationCard, HelmindAi7Card & HelmetCard UI', () {
+    testWidgets(
+        'displays all three probabilities, inference time, and Current AI Alert and updates automatically',
         (WidgetTester tester) async {
       final HelmetService service = HelmetService(ipAddress: '192.168.4.2');
       final Map<String, dynamic> sampleData = <String, dynamic>{
@@ -267,24 +158,17 @@ void main() {
         'ecg_samples': <double>[510, 525, 590, 480, 512, 518],
       };
 
-      final AiPredictionState initialState = AiPredictionState.predicted(
-        AiPredictionResult(
-          labels: const <String>['green', 'red', 'yellow'],
-          probabilities: const <String, double>{
-            'green': 0.925,
-            'red': 0.021,
-            'yellow': 0.054,
-          },
-          percentages: const <String, double>{
-            'green': 92.5,
-            'red': 2.1,
-            'yellow': 5.4,
-          },
-          predictedLabel: 'green',
-          highestProbability: 0.925,
-          timestamp: DateTime.utc(2026, 12, 12),
-        ),
-      );
+      final AiPredictionState initialState =
+          Esp32AiMapper.mapToPredictionState(<String, dynamic>{
+        'status': 'online',
+        'ai_ready': true,
+        'ai_valid': true,
+        'ai_class': 0,
+        'ai_green': 0.925,
+        'ai_red': 0.021,
+        'ai_yellow': 0.054,
+        'ai_inference_us': 412,
+      });
 
       await tester.pumpWidget(
         MaterialApp(
@@ -309,29 +193,22 @@ void main() {
       expect(find.text('Green'), findsOneWidget);
       expect(find.text('Red'), findsOneWidget);
       expect(find.text('Yellow'), findsOneWidget);
-      expect(find.text('92.5%'), findsNWidgets(2)); // Alert header + Green row
+      expect(find.text('92.5%'), findsNWidgets(2));
       expect(find.text('2.1%'), findsOneWidget);
       expect(find.text('5.4%'), findsOneWidget);
+      expect(find.text('Inference time: 412 µs'), findsOneWidget);
 
-      // Update to YELLOW alert with new probabilities
-      final AiPredictionState updatedState = AiPredictionState.predicted(
-        AiPredictionResult(
-          labels: const <String>['green', 'red', 'yellow'],
-          probabilities: const <String, double>{
-            'green': 0.140,
-            'red': 0.215,
-            'yellow': 0.645,
-          },
-          percentages: const <String, double>{
-            'green': 14.0,
-            'red': 21.5,
-            'yellow': 64.5,
-          },
-          predictedLabel: 'yellow',
-          highestProbability: 0.645,
-          timestamp: DateTime.utc(2026, 12, 12),
-        ),
-      );
+      final AiPredictionState updatedState =
+          Esp32AiMapper.mapToPredictionState(<String, dynamic>{
+        'status': 'online',
+        'ai_ready': true,
+        'ai_valid': true,
+        'ai_class': 2,
+        'ai_green': 0.140,
+        'ai_red': 0.215,
+        'ai_yellow': 0.645,
+        'ai_inference_us': 398,
+      });
 
       await tester.pumpWidget(
         MaterialApp(
@@ -355,16 +232,39 @@ void main() {
       expect(find.text('14.0%'), findsOneWidget);
       expect(find.text('21.5%'), findsOneWidget);
       expect(find.text('64.5%'), findsNWidgets(2));
+      expect(find.text('Inference time: 398 µs'), findsOneWidget);
     });
 
-    testWidgets('displays waiting message when sensor readings are missing or invalid',
+    testWidgets(
+        'HelmindAi7Card displays ESP32 prediction and inference time cleanly',
+        (WidgetTester tester) async {
+      final AiPredictionState state =
+          Esp32AiMapper.mapToPredictionState(baseOnlinePayload);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildHelmindTheme(HelmindThemeMode.light),
+          home: Scaffold(
+            body: HelmindAi7Card(state: state),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('7-Feature AI Model'), findsOneWidget);
+      expect(find.text('Class: GREEN'), findsOneWidget);
+      expect(find.text('Inference time: 412 µs'), findsOneWidget);
+    });
+
+    testWidgets(
+        'displays waiting message when ESP32 prediction is invalid or fields missing',
         (WidgetTester tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
             body: AiClassificationCard(
               state: AiPredictionState.waiting(
-                invalidFields: <String>['HR', 'SpO2'],
+                invalidFields: <String>['ai_class', 'ai_green'],
               ),
             ),
           ),
@@ -373,7 +273,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('Waiting for valid sensor readings...'), findsOneWidget);
-      expect(find.text('Missing/invalid: HR, SpO2'), findsOneWidget);
+      expect(find.text('Missing/invalid: ai_class, ai_green'), findsOneWidget);
       expect(find.textContaining('Current AI Alert:'), findsNothing);
     });
   });

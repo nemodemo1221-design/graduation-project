@@ -160,10 +160,14 @@ class _VoiceMessagePanelState extends State<VoiceMessagePanel>
 
   @override
   Widget build(BuildContext context) {
+    final HelmindPalette? themePalette =
+        Theme.of(context).extension<HelmindPalette>();
+    final HelmindPalette palette = themePalette ?? HelmindPalette.dark;
+
     final String time = '00:${_seconds.toString().padLeft(2, '0')} / 00:15';
     final Color accent = _isRecording
-        ? AppColors.crimson
-        : (_hasRecording ? AppColors.mint : AppColors.cyan);
+        ? palette.red
+        : (_hasRecording ? palette.green : palette.primaryAccent);
 
     final String statusText = _isRecording
         ? 'Recording... $time'
@@ -173,41 +177,47 @@ class _VoiceMessagePanelState extends State<VoiceMessagePanel>
 
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.only(top: 10, bottom: 10),
+      margin: const EdgeInsets.only(top: 4, bottom: 4),
       padding: const EdgeInsets.all(16),
-      decoration: AppDecorations.card(
-        radius: 20,
-        borderColor: accent.withValues(alpha: 0.28),
-        gradientColors: <Color>[
-          accent.withValues(alpha: 0.12),
-          const Color(0xFF0E141D),
-        ],
-      ),
+      decoration: palette.cardDecoration(radius: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
             children: <Widget>[
-              TintedIconBadge(
-                icon: _isRecording ? Icons.graphic_eq_rounded : Icons.mic_rounded,
-                color: accent,
-                size: 38,
-                iconSize: 20,
-                radius: 12,
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  _isRecording ? Icons.graphic_eq_rounded : Icons.mic_rounded,
+                  color: accent,
+                  size: 19,
+                ),
               ),
               const SizedBox(width: 10),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
                       'Voice message to helmet',
-                      style: AppTextStyles.cardTitle,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: palette.textPrimary,
+                      ),
                     ),
-                    SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text(
                       '16 kHz Mono PCM • TCP Port 81',
-                      style: AppTextStyles.micro,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: palette.textSecondary,
+                      ),
                     ),
                   ],
                 ),
@@ -216,14 +226,15 @@ class _VoiceMessagePanelState extends State<VoiceMessagePanel>
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceWell,
+                  color: palette.surfaceWell,
                   borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: accent.withValues(alpha: 0.3)),
+                  border: Border.all(color: palette.border),
                 ),
                 child: Text(
                   time,
-                  style: AppTextStyles.micro.copyWith(
-                    color: accent,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: palette.textSecondary,
                     fontWeight: FontWeight.w700,
                     fontFeatures: AppTextStyles.tabular,
                   ),
@@ -231,10 +242,14 @@ class _VoiceMessagePanelState extends State<VoiceMessagePanel>
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: AppDecorations.innerWell(radius: 14),
+            decoration: BoxDecoration(
+              color: palette.surfaceWell,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: palette.border),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -249,10 +264,12 @@ class _VoiceMessagePanelState extends State<VoiceMessagePanel>
                     Expanded(
                       child: Text(
                         statusText,
-                        style: AppTextStyles.caption.copyWith(
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
                           color: _isRecording || _hasRecording
-                              ? AppColors.textPrimary
-                              : AppColors.textSecondary,
+                              ? palette.textPrimary
+                              : palette.textSecondary,
                         ),
                       ),
                     ),
@@ -265,14 +282,16 @@ class _VoiceMessagePanelState extends State<VoiceMessagePanel>
                   child: LinearProgressIndicator(
                     value: (_seconds / 15).clamp(0.0, 1.0),
                     minHeight: 4,
-                    backgroundColor: Colors.white.withValues(alpha: 0.08),
+                    backgroundColor: palette.isLight
+                        ? const Color(0xFFE6EAF2)
+                        : Colors.white.withValues(alpha: 0.08),
                     valueColor: AlwaysStoppedAnimation<Color>(accent),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Row(
             children: <Widget>[
               Expanded(
@@ -282,26 +301,22 @@ class _VoiceMessagePanelState extends State<VoiceMessagePanel>
                       : (_isRecording ? _stopRecording : _startRecording),
                   icon: Icon(
                     _isRecording ? Icons.stop_rounded : Icons.mic_rounded,
-                    size: 19,
+                    size: 18,
                   ),
                   label: Text(_isRecording ? 'Stop' : 'Record voice'),
                   style: OutlinedButton.styleFrom(
                     foregroundColor:
-                        _isRecording ? AppColors.crimson : AppColors.textPrimary,
-                    disabledForegroundColor: AppColors.textMuted,
+                        _isRecording ? palette.red : palette.textPrimary,
+                    disabledForegroundColor: palette.textMuted,
                     side: BorderSide(
-                      color: (!widget.isOnline || _isSending)
-                          ? AppColors.borderSubtle
-                          : (_isRecording
-                              ? AppColors.crimson.withValues(alpha: 0.65)
-                              : AppColors.cyan.withValues(alpha: 0.45)),
+                      color: _isRecording
+                          ? palette.red.withValues(alpha: 0.55)
+                          : palette.borderStrong,
                     ),
-                    backgroundColor: _isRecording
-                        ? AppColors.crimson.withValues(alpha: 0.12)
-                        : AppColors.surfaceWell,
-                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    backgroundColor: palette.surfaceWell,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(12),
                     ),
                   ),
                 ),
@@ -321,25 +336,26 @@ class _VoiceMessagePanelState extends State<VoiceMessagePanel>
                           height: 16,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Color(0xFF04140E),
+                            color: Colors.white,
                           ),
                         )
-                      : const Icon(Icons.send_rounded, size: 18),
+                      : const Icon(Icons.send_rounded, size: 17),
                   label: Text(_isSending ? 'Sending...' : 'Send'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.mint,
-                    foregroundColor: const Color(0xFF04140E),
-                    disabledBackgroundColor:
-                        Colors.white.withValues(alpha: 0.06),
-                    disabledForegroundColor: AppColors.textMuted,
+                    backgroundColor: palette.primaryAccent,
+                    foregroundColor: palette.isLight
+                        ? Colors.white
+                        : const Color(0xFF04101B),
+                    disabledBackgroundColor: palette.surfaceWell,
+                    disabledForegroundColor: palette.textMuted,
                     elevation: 0,
-                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     textStyle: const TextStyle(
                       fontWeight: FontWeight.w700,
-                      fontSize: 13.5,
+                      fontSize: 13,
                     ),
                   ),
                 ),

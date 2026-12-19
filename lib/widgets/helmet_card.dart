@@ -4,9 +4,10 @@ import '../helmet_service.dart';
 import '../services/ai_prediction_service.dart';
 import '../services/ai_prediction_service_5.dart';
 import '../theme/app_theme.dart';
-import 'ai_classification_5_card.dart';
 import 'ai_classification_card.dart';
 import 'charts.dart';
+import 'emergency_help_section.dart';
+import 'environmental_alerts_section.dart';
 import 'telemetry_cards.dart';
 import 'voice_panel.dart';
 
@@ -118,9 +119,11 @@ class HelmetCard extends StatelessWidget {
               child: Divider(),
             ),
             const SizedBox(height: 6),
-            AiClassificationCard(state: aiState),
+            EmergencyHelpSection(data: data, isOnline: isOnline),
             const SizedBox(height: 12),
-            AiPrediction5Card(state: ai5State),
+            AiClassificationCard(state: aiState),
+            const SizedBox(height: 16),
+            EnvironmentalAlertsSection(data: data),
             const SizedBox(height: 16),
             Row(
               children: <Widget>[

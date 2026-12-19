@@ -4,8 +4,8 @@ import '../services/ai_prediction_service.dart';
 import '../theme/app_theme.dart';
 import 'telemetry_cards.dart';
 
-/// Displays the real-time 3-class TFLite neural network safety classification
-/// and all three Softmax probabilities (Green, Red, Yellow).
+/// Displays the real-time 3-class TinyML safety classification received from
+/// the ESP32 and all three probabilities (Green, Red, Yellow).
 class AiClassificationCard extends StatelessWidget {
   final AiPredictionState state;
 
@@ -251,6 +251,26 @@ class AiClassificationCard extends StatelessWidget {
             ),
           );
         }),
+        if (result.inferenceTimeUs != null) ...<Widget>[
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.timer_outlined,
+                size: 13,
+                color: AppColors.textMuted,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                'Inference time: ${result.inferenceTimeUs} µs',
+                style: AppTextStyles.micro.copyWith(
+                  color: AppColors.textSecondary,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
